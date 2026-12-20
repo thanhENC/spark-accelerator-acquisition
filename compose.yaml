@@ -1,0 +1,212 @@
+# Spark accelerator lab: an Iceberg REST catalog (Lakekeeper) that vends short-lived,
+# per-table storage credentials (STS on Silo, an S3 server forked from MinIO), and one
+# Spark 4.1.2 image with Apache DataFusion Comet and Apache Gluten (Velox).
+#
+#   docker compose up -d --wait            # catalog + storage
+#   docker compose run --rm spark /bench/run.sh
+#
+# Identities, as on the platform (Keycloak realm from Lakekeeper's access-control example):
+#   spark (client credentials)  the pipeline's service account: bootstraps the catalog, full rights
+#   peter / iceberg             a developer: reads tpch, writes only in peter_ws
+#   anna  / iceberg             a developer with no grants
+# Grants are checked by OpenFGA. Test only: every key and password here is a throwaway lab
+# value (the Keycloak ones are public in Lakekeeper's examples); nothing is exposed on the host.
+name: saa
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: lab-only-not-secret
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:postgres@db:5432/postgres
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:postgres@db:5432/postgres
+  LAKEKEEPER__AUTHZ_BACKEND: openfga
+  LAKEKEEPER__OPENFGA__ENDPOINT: http://openfga:8081
+  LAKEKEEPER__OPENFGA__CLIENT_ID: openfga
+  LAKEKEEPER__OPENFGA__CLIENT_SECRET: xqE1vUrifVDKAZdLuz6JAnDxMYLdGu5z
+  LAKEKEEPER__OPENFGA__TOKEN_ENDPOINT: http://keycloak:8080/realms/iceberg/protocol/openid-connect/token
+  LAKEKEEPER__OPENFGA__ALLOW_HTTP_TOKEN_ENDPOINT: "true"
+  LAKEKEEPER__OPENID_PROVIDER_URI: http://keycloak:8080/realms/iceberg
+  LAKEKEEPER__OPENID_AUDIENCE: lakekeeper
+  RUST_LOG: info
+
+x-keycloak-env: &keycloak-env
+  KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/iceberg/protocol/openid-connect/token
+  PIPELINE_CLIENT_ID: spark
+  PIPELINE_CLIENT_SECRET: 2OR3eRvYfSZzzZ16MlPd95jhLnOaLM52
+  USER_PASSWORD: iceberg
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      retries: 15
+    mem_limit: 512m
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: lab-root
+      MINIO_ROOT_PASSWORD: lab-root-secret
+    volumes:
+      - silo:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+    mem_limit: 1g
+
+  create-bucket:
+    image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+    depends_on:
+      silo: {condition: service_healthy}
+    entrypoint: /bin/sh
+    command: ["-c", "mc alias set local http://silo:9000 lab-root lab-root-secret && mc mb --ignore-existing local/lab"]
+    restart: "no"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    volumes:
+      - ./keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
+    command: ["start-dev", "--import-realm", "--log-level=WARN"]
+    healthcheck:
+      test: ["CMD-SHELL", 'exec 3<>/dev/tcp/127.0.0.1/8080; echo -e "GET /realms/iceberg/.well-known/openid-configuration HTTP/1.1\r\nhost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n" >&3; grep jwks_uri <&3']
+      interval: 3s
+      retries: 40
+      start_period: 30s
+    mem_limit: 1g
+
+  openfga-db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      retries: 15
+    mem_limit: 512m
+
+  openfga-migrate:
+    image: openfga/openfga:v1.14
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://postgres:postgres@openfga-db:5432/postgres?sslmode=disable
+    depends_on:
+      openfga-db: {condition: service_healthy}
+    restart: "no"
+
+  openfga:
+    image: openfga/openfga:v1.14
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://postgres:postgres@openfga-db:5432/postgres?sslmode=disable
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_AUTHN_METHOD: oidc
+      OPENFGA_AUTHN_OIDC_ISSUER: http://keycloak:8080/realms/iceberg
+      OPENFGA_AUTHN_OIDC_AUDIENCE: openfga
+      OPENFGA_HTTP_TLS_ENABLED: "false"
+    depends_on:
+      openfga-migrate: {condition: service_completed_successfully}
+      keycloak: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=openfga:8081"]
+      interval: 3s
+      retries: 20
+    mem_limit: 512m
+
+  migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+      openfga: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    restart: "no"
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3
+    environment: *lakekeeper-env
+    command: ["serve"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      create-bucket: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 15
+    mem_limit: 512m
+
+  init-catalog:
+    # As the pipeline: bootstrap the catalog, create the "bench" warehouse (STS on), the
+    # namespaces, and the developers' grants. Safe to rerun.
+    image: python:3.12-slim
+    depends_on:
+      lakekeeper: {condition: service_healthy}
+    environment:
+      <<: *keycloak-env
+      LAKEKEEPER_URL: http://lakekeeper:8181
+    volumes:
+      - ./lakekeeper:/lakekeeper:ro
+    command: ["python3", "/lakekeeper/init.py"]
+    restart: "no"
+
+  spark:
+    build: ./spark
+    image: ${SPARK_IMAGE:-docker.io/thanhenc/saa-spark:4.1.2}
+    profiles: ["bench"]
+    user: root
+    depends_on:
+      init-catalog: {condition: service_completed_successfully}
+    environment:
+      <<: *keycloak-env
+      HOME: /tmp
+      BENCH_CORES: ${BENCH_CPUS:-8}
+      CATALOG_URI: http://lakekeeper:8181/catalog
+      WAREHOUSE: bench
+      S3_ENDPOINT: http://silo:9000
+      AWS_REGION: local-01
+      # Only for the "static" credential mode (Gluten can't use vended credentials).
+      STATIC_S3_ACCESS_KEY: lab-root
+      STATIC_S3_SECRET_KEY: lab-root-secret
+    volumes:
+      - ./bench:/bench:ro
+      - ./results:/results
+      - data:/data
+    cpus: ${BENCH_CPUS:-8}
+    mem_limit: ${BENCH_MEMORY:-12g}
+
+  sail:
+    build: ./sail
+    image: ${SAIL_IMAGE:-docker.io/thanhenc/saa-sail:0.8.0}
+    profiles: ["bench"]
+    depends_on:
+      init-catalog: {condition: service_completed_successfully}
+    environment:
+      <<: *keycloak-env
+      HOME: /tmp
+      # SAIL_CATALOG__LIST is set per identity by bench/run-sail.sh
+      STATIC_S3_ACCESS_KEY: lab-root
+      STATIC_S3_SECRET_KEY: lab-root-secret
+      SAIL_CATALOG__DEFAULT_CATALOG: bench
+      SAIL_CLUSTER__WORKER_TASK_SLOTS: ${BENCH_CPUS:-8}
+      AWS_REGION: local-01
+      AWS_ENDPOINT_URL: http://silo:9000
+      AWS_ALLOW_HTTP: "true"
+    volumes:
+      - ./bench:/bench:ro
+      - ./results:/results
+      - data:/data
+    cpus: ${BENCH_CPUS:-8}
+    mem_limit: ${BENCH_MEMORY:-12g}
+
+volumes:
+  silo:
+  data:

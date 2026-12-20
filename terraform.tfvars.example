@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars and change what you need; every value has a default.
+scale_factor = 1     # quick first run
+bench_cpus   = 4
+bench_memory = "8g"

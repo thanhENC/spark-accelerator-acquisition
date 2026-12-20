@@ -1,0 +1,156 @@
+{
+ "comet": {
+  "S1": 3
+ },
+ "gluten": {
+  "S1": 0,
+  "W3_note": "native scans with ANSI on: 0/5, off: 5/5"
+ },
+ "sail": {
+  "S1": 0,
+  "S1_note": "Sail 0.8.0 has no vended credentials; tested as sail-static"
+ },
+ "checks": {
+  "spark-vended": {
+   "ok": true,
+   "native_scans": 0,
+   "scans": 5
+  },
+  "comet-vended": {
+   "ok": true,
+   "native_scans": 5,
+   "scans": 5
+  },
+  "comet-vended-bridge": {
+   "ok": true,
+   "native_scans": 5,
+   "scans": 5
+  },
+  "gluten-vended": {
+   "ok": false,
+   "native_scans": 0,
+   "scans": 5
+  },
+  "gluten-vended-ansioff": {
+   "ok": false,
+   "native_scans": 0,
+   "scans": 0
+  },
+  "gluten-static": {
+   "ok": true,
+   "native_scans": 0,
+   "scans": 5
+  },
+  "gluten-static-ansioff": {
+   "ok": true,
+   "native_scans": 5,
+   "scans": 5
+  },
+  "sail-static": {
+   "ok": true,
+   "native_scans": 3,
+   "scans": 3
+  }
+ },
+ "grants": {
+  "spark-vended": {
+   "all_as_expected": true,
+   "unexpected": []
+  },
+  "comet-vended-bridge": {
+   "all_as_expected": true,
+   "unexpected": []
+  },
+  "gluten-vended-ansioff": {
+   "all_as_expected": false,
+   "unexpected": [
+    "peter: read tpch: error (SparkException: Job aborted due to stage failure: Task 6 in stage 0.0 failed 1 times, most recent failure: Lost task 6.0)",
+    "peter: write peter_ws: error (SparkException: Job aborted due to stage failure: Task 0 in stage 1.0 failed 1 times, most recent failure: Lost task 0.0)"
+   ]
+  },
+  "gluten-static-ansioff": {
+   "all_as_expected": false,
+   "unexpected": [
+    "anna: read tpch: ok ()",
+    "anna: read files directly: ok ()"
+   ]
+  },
+  "sail-static": {
+   "all_as_expected": false,
+   "unexpected": [
+    "anna: read tpch: ok ()",
+    "anna: read files directly: ok ()"
+   ]
+  }
+ },
+ "perf": {
+  "comet-vended-bridge": {
+   "ok": 22,
+   "of": 22,
+   "speedup_median": 1.83,
+   "speedup_total": 1.93,
+   "native_share": 0.96,
+   "native_scans": 77,
+   "scans": 77,
+   "results_differ": 0,
+   "write_s": 44.461,
+   "write_ratio": 2.55,
+   "W1": 3,
+   "W2": 3,
+   "P1": 3,
+   "F1": 3,
+   "P3": 3
+  },
+  "gluten-static-ansioff": {
+   "ok": 22,
+   "of": 22,
+   "speedup_median": 1.72,
+   "speedup_total": 1.94,
+   "native_share": 0.95,
+   "native_scans": 77,
+   "scans": 77,
+   "results_differ": 0,
+   "write_s": 120.8,
+   "write_ratio": 0.94,
+   "W1": 3,
+   "W2": 3,
+   "P1": 3,
+   "F1": 3,
+   "P3": 1
+  },
+  "sail-static": {
+   "ok": 22,
+   "of": 22,
+   "speedup_median": 8.07,
+   "speedup_total": 7.57,
+   "native_share": 1.0,
+   "native_scans": 22,
+   "scans": 22,
+   "results_differ": 0,
+   "write_s": 20.687,
+   "write_ratio": 5.48,
+   "W1": 3,
+   "W2": 3,
+   "P1": 3,
+   "F1": 3,
+   "P3": 3
+  },
+  "spark-vended": {
+   "ok": 22,
+   "of": 22,
+   "speedup_median": 1.0,
+   "speedup_total": 1.0,
+   "native_share": 0.0,
+   "native_scans": 0,
+   "scans": 77,
+   "results_differ": 0,
+   "write_s": 113.42,
+   "write_ratio": 1.0,
+   "W1": 3,
+   "W2": 0,
+   "P1": 1,
+   "F1": 0,
+   "P3": 2
+  }
+ }
+}
