@@ -65,7 +65,7 @@ def main():
         return "fails a gate" if "Fail" in g else "all gates passed" if g.count("Pass") == len(g) else "gates not done"
 
     out = ["# Scorecard: filled for this platform", "", d["note"], "",
-           "The empty template and how to use it: the Claude Sheet *Spark accelerator scorecard* (Scorecard, "
+           "The empty template and how to use it: the [Spark Accelerator Scorecard](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard) spreadsheet (Scorecard, "
            "Gates and Guide sheets). Scores: 3 = works out of the box, tested; 2 = works with a small, "
            "supported extension, tested; 1 = partly, or with a heavy workaround; 0 = doesn't work; blank = not "
            "tested (counts as 0).", "",

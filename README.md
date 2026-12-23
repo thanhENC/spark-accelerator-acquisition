@@ -4,6 +4,11 @@ A reproducible lab for choosing a Spark accelerator for a governed Iceberg platf
 scorecard used to make the choice. One command brings it up on your own Ubuntu machine and
 runs the whole benchmark.
 
+**Choosing for your own platform?** Get the empty scorecard as a spreadsheet:
+[Spark Accelerator Scorecard](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard) (free, or pay
+what you want). It has 5 gates, 25 weighted criteria with how to test each one, and this lab's
+result as a filled-in example.
+
 The platform it models:
 
 - Iceberg tables in a **REST catalog** (Lakekeeper) that **vends short-lived, per-table
@@ -156,7 +161,8 @@ TPC-H SF 10, December 2026 ([REPORT.md](results/REPORT.md), filled scorecard in
 Comet is the only one that keeps per-user access on the notebook path while running native, so
 it is the choice for this platform. Sail is much faster and worth testing again once a release
 has vended credentials (they are on its main branch). The scores are judgements from evidence;
-every one says whether it was measured here, on the platform, or read in the docs.
+every one says whether it was measured here, on the platform, or read in the docs. To score your
+own candidates, use the [spreadsheet template](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard).
 
 Why a static key breaks per-user access: Lakekeeper gives a table's metadata to anyone allowed
 to see it, and enforces the `select` grant when it vends storage credentials. An engine that

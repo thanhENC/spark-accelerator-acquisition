@@ -2,7 +2,7 @@
 
 Spark 4.1.2, Iceberg 1.11, Lakekeeper with STS and OpenFGA; notebooks run as the developer with vended credentials (must work), pipelines as a service account (vended or static). TPC-H SF 10 on one machine, December 2026. Sources: lab = measured in this repo, platform = the platform's own tests, docs = the project's documentation. Blank = not tested (counts as 0).
 
-The empty template and how to use it: the Claude Sheet *Spark accelerator scorecard* (Scorecard, Gates and Guide sheets). Scores: 3 = works out of the box, tested; 2 = works with a small, supported extension, tested; 1 = partly, or with a heavy workaround; 0 = doesn't work; blank = not tested (counts as 0).
+The empty template and how to use it: the [Spark Accelerator Scorecard](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard) spreadsheet (Scorecard, Gates and Guide sheets). Scores: 3 = works out of the box, tested; 2 = works with a small, supported extension, tested; 1 = partly, or with a heavy workaround; 0 = doesn't work; blank = not tested (counts as 0).
 
 ## Result
 
