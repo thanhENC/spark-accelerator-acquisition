@@ -8,11 +8,12 @@ catalog (Lakekeeper) that vends short-lived per-table credentials, the way a gov
 Credential modes:
   vended  Spark gets no storage keys. Every file is read with the credentials the catalog vends
           for that table (X-Iceberg-Access-Delegation: vended-credentials). This is the platform case.
-  static  Spark also gets one static key for the whole bucket (fs.s3a.* and the catalog's s3.*).
+  static  Spark gets one static key for the whole bucket (fs.s3a.*).
           Only to measure an engine that can't use vended credentials.
 
 Each run prints one RESULT {...} JSON line per query, WRITE {...} for the write test and a
 SUMMARY {...} line. Results are compared with plain Spark by an order-insensitive digest.
+Each timed run also records what the whole engine container used (see Usage).
 """
 
 import argparse
@@ -21,6 +22,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 TABLES = ["customer", "lineitem", "nation", "orders", "part", "partsupp", "region", "supplier"]
@@ -109,13 +111,15 @@ def catalog_conf(creds, bridge, identity="pipeline"):
         "spark.hadoop.fs.s3a.connection.ssl.enabled": "false",
     }
     if creds == "static":
+        # Gluten 1.8 leaves a scan to Spark when the table's FileIO holds any S3 key, vended or set in the
+        # catalog's s3.* properties, and Lakekeeper vends keys unless the client asks for remote signing.
+        # So Iceberg's own FileIO signs through the catalog, and the engine reads with the static fs.s3a key.
+        conf[f"{c}.header.X-Iceberg-Access-Delegation"] = "remote-signing"
         key, secret = os.environ["STATIC_S3_ACCESS_KEY"], os.environ["STATIC_S3_SECRET_KEY"]
         conf.update({
             "spark.hadoop.fs.s3a.access.key": key,
             "spark.hadoop.fs.s3a.secret.key": secret,
             "spark.hadoop.fs.s3a.aws.credentials.provider": "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
-            f"{c}.s3.access-key-id": key,
-            f"{c}.s3.secret-access-key": secret,
             # the catalog only sends the endpoint along with vended credentials
             f"{c}.s3.endpoint": os.environ["S3_ENDPOINT"],
             f"{c}.s3.path-style-access": "true",
@@ -141,6 +145,8 @@ def session(args, name):
     }
     if args.engine != "spark":
         conf["spark.memory.offHeap.size"] = args.offheap
+    if not args.native_write:  # Gluten 1.8: its native Iceberg writer can't use vended credentials
+        conf["spark.gluten.sql.columnar.iceberg.enableNativeWrite"] = "false"
     b = SparkSession.builder.master(f"local[{args.cores}]").appName(name)
     for k, v in conf.items():
         b = b.config(k, v)
@@ -148,7 +154,7 @@ def session(args, name):
 
 
 def load(args):
-    args.engine, args.bridge, args.ansi = "spark", False, True
+    args.engine, args.bridge, args.ansi, args.native_write = "spark", False, True, True
     spark = session(args, "tpch-load")
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {CAT}.tpch")
     for t in TABLES:
@@ -202,6 +208,54 @@ def first_line(e):
     return (m.group(1) if m else s.splitlines()[0])[:300]
 
 
+class Usage:
+    """What the engine container uses during a timed run, from the kernel's own counters, so the JVM,
+    native code and Sail's server are measured the same way:
+      cpu_s         CPU time of the container (cgroup cpu.stat)
+      peak_mb       highest process memory, sampled every 0.1 s (cgroup memory.stat, anon + shmem: heap and
+                    off-heap, without the page cache)
+      disk_mb       written to local disk by the engine's processes: shuffle and spill (/proc/*/io)
+      net_read_mb   received over the network: mostly table data from the object store (/proc/net/dev)
+    The object store and the catalog run in their own containers and are not counted."""
+
+    CG = "/sys/fs/cgroup"
+
+    def __init__(self):
+        self.peak = 0
+        threading.Thread(target=self._sample, daemon=True).start()
+
+    def _memory(self):
+        with open(f"{self.CG}/memory.stat") as f:
+            return sum(int(v) for k, v in (line.split() for line in f) if k in ("anon", "shmem"))
+
+    def _sample(self):
+        while True:
+            self.peak = max(self.peak, self._memory())
+            time.sleep(0.1)
+
+    def _counters(self):
+        with open(f"{self.CG}/cpu.stat") as f:
+            cpu = int(f.readline().split()[1]) / 1e6
+        disk = 0
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/io") as f:
+                    disk += next(int(l.split()[1]) for l in f if l.startswith("write_bytes"))
+            except OSError:  # a process that has just ended
+                pass
+        with open("/proc/net/dev") as f:
+            net = sum(int(l.split(":")[1].split()[0]) for l in f if ":" in l and l.split(":")[0].strip() != "lo")
+        return cpu, disk, net
+
+    def start(self):
+        self.before, self.peak = self._counters(), self._memory()
+
+    def stop(self):
+        (c0, d0, n0), (c1, d1, n1) = self.before, self._counters()
+        return {"cpu_s": round(c1 - c0, 2), "peak_mb": round(max(self.peak, self._memory()) / 2**20),
+                "disk_mb": round(max(d1 - d0, 0) / 2**20, 1), "net_read_mb": round((n1 - n0) / 2**20, 1)}
+
+
 def run(args):
     label = args.label or f"{args.engine}-{args.creds}" + ("-bridge" if args.bridge else "") + ("" if args.ansi else "-ansioff")
     spark = session(args, f"tpch-{label}")
@@ -212,15 +266,18 @@ def run(args):
     queries = json.load(open(f"{DATA}/queries.json"))
     wanted = [int(q) for q in args.queries.split(",")] if args.queries else sorted(int(q) for q in queries)
     total, ok = 0.0, 0
+    usage = Usage()
     for n in wanted:
         sql = queries[str(n)].strip().rstrip(";")
-        times, err, rows, plan = [], None, None, ""
+        times, used, err, rows, plan = [], [], None, None, ""
         for _ in range(args.runs):
             try:
                 df = spark.sql(sql)
+                usage.start()
                 t = time.time()
                 rows = df.collect()
                 times.append(round(time.time() - t, 3))
+                used.append(usage.stop())
                 if args.engine != "sail":  # Spark Connect has no JVM plan to read
                     plan = df._jdf.queryExecution().executedPlan().toString()
             except Exception as e:  # record it and go on
@@ -228,7 +285,8 @@ def run(args):
                 break
         native, ops, nscans, scans = native_share(plan, args.engine) if plan else (0, 0, 0, 0)
         res = {**base, "query": n, "times": times, "best": min(times) if times and not err else None,
-               "native_ops": native, "ops": ops, "native_scans": nscans, "scans": scans, "error": err}
+               "native_ops": native, "ops": ops, "native_scans": nscans, "scans": scans, "error": err,
+               "usage": used[times.index(min(times))] if times and not err else None}  # of the best run
         if rows is not None and not err:
             res["digest"], res["rows"] = digest(rows)
             total += res["best"]
@@ -252,9 +310,11 @@ def run(args):
                 # the writer itself, not a native scan under Spark's AppendData
                 w["plan_native"] = any(o.startswith(("Comet", "Velox", "Native", "Gluten")) and ("Write" in o or "Append" in o)
                                        or (o.endswith("Transformer") and ("Write" in o or "Append" in o)) for o in ops[:2])
+            usage.start()
             t = time.time()
             spark.sql(insert)
             w["seconds"] = round(time.time() - t, 3)
+            w["usage"] = usage.stop()
             w["rows"] = spark.table(target).count()
         except Exception as e:
             w["error"] = first_line(e)
@@ -343,6 +403,8 @@ def main():
             r.add_argument("--engine", choices=list(ENGINE_CONF), required=True)
             r.add_argument("--bridge", action="store_true", help="Comet: use lab.comet.VendedCredentialProvider")
             r.add_argument("--no-ansi", dest="ansi", action="store_false", help="spark.sql.ansi.enabled=false")
+            r.add_argument("--no-native-write", dest="native_write", action="store_false",
+                           help="Gluten: let Spark write Iceberg tables")
             r.add_argument("--offheap", default=os.environ.get("BENCH_OFFHEAP", "6g"))
         if name == "run":
             r.add_argument("--runs", type=int, default=2)

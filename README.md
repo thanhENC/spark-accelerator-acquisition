@@ -51,7 +51,7 @@ That's all: no `terraform init` is needed, because the setup uses only Terraform
 `terraform_data` and no providers. Everything runs in Docker on this machine and nothing is
 published on the host's ports. The report is written to `results/REPORT.md`.
 
-A quick first run (about 10 minutes) instead of the full one (about 2 hours on 8 CPUs):
+A quick first run (about 10 minutes) instead of the full one (about 1.5 hours on 8 CPUs):
 
 ```bash
 terraform apply -var scale_factor=1
@@ -97,8 +97,8 @@ docker compose --profile bench down --volumes
 |---|---|
 | Apache Spark | 4.1.2 |
 | Apache Iceberg | 1.11.0 (REST catalog, `S3FileIO`) |
-| Apache DataFusion Comet | 1.2.0 |
-| Apache Gluten (Velox backend) | 1.7.0 |
+| Apache DataFusion Comet | 1.3.0 |
+| Apache Gluten (Velox backend) | 1.8.0 |
 | LakeSail Sail (Spark Connect, on DataFusion) | 0.8.0 |
 | Lakekeeper (Iceberg REST catalog) | 0.15.3, STS on, OpenFGA authorization |
 | Keycloak (identity) / OpenFGA (grants) | 26.0.7 / 1.14 |
@@ -135,13 +135,14 @@ Files:
 2. `load`: plain Spark, as the pipeline, creates the Iceberg tables through the catalog with
    vended credentials.
 3. `checks`: TPC-H Q1, Q3, Q6 and a CTAS for each engine with **only vended credentials**
-   (Comet with and without the bridge, Gluten with ANSI mode on and off, Sail), plus Gluten
-   with a static key, to see where each one stops.
+   (Comet with and without the bridge, Gluten with ANSI mode on and off and with its native
+   write off), plus Gluten and Sail with a static key, to see where each one stops.
 4. `grants`: each engine as `peter` and as `anna`. Peter must be able to read `tpch` and write
    `peter_ws` but not `tpch_write`. Anna must be denied both, and must also fail to read a data
    file directly, around the catalog.
 5. `perf`: all 22 queries, best of `runs`, plus a CTAS of `lineitem`. Every result is compared
-   with plain Spark's.
+   with plain Spark's. CPU time, peak memory, local disk and network of the whole engine
+   container are measured for every query and for the write.
 
 Each Spark run is a fresh JVM, `local[bench_cpus]`, on the same machine, with the same data.
 
@@ -150,23 +151,46 @@ Each Spark run is a fresh JVM, `local[bench_cpus]`, on the same machine, with th
 TPC-H SF 10, December 2026 ([REPORT.md](results/REPORT.md), filled scorecard in
 [SCORECARD.md](results/SCORECARD.md)):
 
-| | Comet 1.2.0 | Gluten 1.7.0 | Sail 0.8.0 |
-|---|---|---|---|
-| Notebook path: native with the user's vended credentials | yes | no: Velox can't use them | no: not in 0.8.0 |
-| A user with no grants (anna) reads the tables | denied | **reads them** (static key) | **reads them** (static key) |
-| Speed-up vs plain Spark, total of 22 queries | 1.93x | 1.94x (ANSI off) | 7.57x |
-| Results the same as plain Spark | 22/22 | 22/22 | 22/22 |
-| Scorecard | 80%, all gates passed | 40%, fails G3 | 42%, fails G3 and G5 |
+| | Comet 1.3.0 | Gluten 1.8.0, vended credentials | Gluten 1.8.0, static key | Sail 0.8.0 |
+|---|---|---|---|---|
+| Notebook path: native reads with the user's vended credentials | yes | no: Spark does the scans | no | no: not in 0.8.0 |
+| A user with no grants (anna) | denied | denied | table denied, but **reads its files directly** | **reads the table and its files** |
+| Speed-up vs plain Spark, total of 22 queries | 1.81x | 1.09x | 2.06x | 7.42x |
+| Native Iceberg write, vs Spark's | 2.56x | fails; on Spark 0.97x | 1.48x | 5.35x |
+| CPU time for the 22 queries, vs plain Spark | 55% | 93% | 45% | 12% |
+| Peak memory (plain Spark: 9.2 GB) | 6.0 GB | 5.7 GB | 5.6 GB | 3.5 GB |
+| ANSI mode (Spark 4's default) | on | must be off | must be off | - |
+| Results the same as plain Spark | 22/22 | 22/22 | 22/22 | 22/22 |
+| Scorecard | 85%, all gates passed | 38%, fails G3 | 49%, fails G3 | 47%, fails G3 and G5 |
 
-Comet is the only one that keeps per-user access on the notebook path while running native, so
-it is the choice for this platform. Sail is much faster and worth testing again once a release
-has vended credentials (they are on its main branch). The scores are judgements from evidence;
-every one says whether it was measured here, on the platform, or read in the docs. To score your
-own candidates, use the [spreadsheet template](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard).
+Comet is the only one that keeps per-user access on the notebook path while reading and writing
+natively, so it is the choice for this platform. It isn't faster everywhere: Q21 took 37.7 s,
+against 26.1 s on plain Spark. Sail is much faster and worth testing again once a release has
+vended credentials (they are on its main branch). The scores are judgements from evidence; every
+one says whether it was measured here, on the platform, or read in the docs. To score your own
+candidates, use the [spreadsheet template](https://thanhenc.gumroad.com/l/spark-accelerator-scorecard).
+
+Gluten has two columns because it has to be one or the other. With vended credentials, 1.8.0
+gives the Iceberg scans back to Spark: safe, but hardly faster. Its native write fails there and
+has to be switched off (`spark.gluten.sql.columnar.iceberg.enableNativeWrite=false`). With a
+static key it reads and writes natively, and the key opens the whole bucket.
 
 Why a static key breaks per-user access: Lakekeeper gives a table's metadata to anyone allowed
-to see it, and enforces the `select` grant when it vends storage credentials. An engine that
-reads with its own key never asks for those credentials, so the grant never applies.
+to see it, and enforces the `select` grant when it vends storage credentials. A session that
+holds its own key can read the files without asking for those credentials, so the grant never
+applies.
+
+Peak memory depends on the settings (plain Spark has an 8 GB heap; Comet and Gluten 3 GB of heap
+plus 6 GB off-heap), so read it as the container size each setup needs.
+
+### Compared with the first run
+
+The first run (Comet 1.2.0, Gluten 1.7.0, Sail 0.8.0) scored 80%, 40% and 42%. Don't read the
+difference as progress between versions: "Cost per job" wasn't measured then and is now, which
+alone adds 5 points to Comet, static-key Gluten and Sail. What did change is Gluten. 1.7.0 failed
+with vended credentials and wrote Iceberg through Spark; 1.8.0 falls back safely on reads and has
+a native write, 1.48x as fast as Spark's with a static key. Comet's total speed-up was 1.93x then
+and 1.81x now. Each is one benchmark run on one machine, so a gap that small says little.
 
 ## Limits
 

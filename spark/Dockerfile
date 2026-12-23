@@ -1,11 +1,11 @@
-# Spark 4.1.2 + Iceberg 1.11 (REST catalog, S3FileIO) + Apache DataFusion Comet 1.2.0 on the
-# classpath (idle unless a run turns its plugin on) + Apache Gluten 1.7.0 / Velox in /opt/gluten
+# Spark 4.1.2 + Iceberg 1.11 (REST catalog, S3FileIO) + Apache DataFusion Comet 1.3.0 on the
+# classpath (idle unless a run turns its plugin on) + Apache Gluten 1.8.0 / Velox in /opt/gluten
 # (only gluten runs put it on the driver class path). No storage keys are baked in.
 ARG SPARK_VERSION=4.1.2
 FROM eclipse-temurin:17-jdk AS build
 ARG ICEBERG_VERSION=1.11.0
-ARG COMET_VERSION=1.2.0
-ARG GLUTEN_VERSION=1.7.0
+ARG COMET_VERSION=1.3.0
+ARG GLUTEN_VERSION=1.8.0
 ARG HADOOP_VERSION=3.4.2
 ARG AWS_SDK_VERSION=2.44.4
 WORKDIR /build

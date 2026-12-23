@@ -75,7 +75,7 @@ def main():
     lines = ["# Lab results", ""]
     sf = next((r["sf"] for rs in checks.values() for r in rs if "sf" in r), None) or \
         next((r["sf"] for run in perf.values() if run for r in run["q"].values()), None)
-    lines += [f"TPC-H scale factor {sf}. Spark 4.1.2, Iceberg 1.11 tables in a Lakekeeper REST catalog, "
+    lines += [f"TPC-H scale factor {sf}. Comet 1.3.0, Gluten 1.8.0 and Sail 0.8.0; Spark 4.1.2, Iceberg 1.11 tables in a Lakekeeper REST catalog, "
               "storage on Silo (S3 API) with STS. `vended` = Spark has no storage keys and reads with the catalog's "
               "per-table credentials; `static` = one bucket-wide key, only to measure an engine that can't use "
               "vended credentials.", ""]
@@ -175,12 +175,38 @@ def main():
                 r = scores[l]["write_ratio"]
                 scores[l]["P3"] = 3 if r >= 1.2 else 2 if r >= 1.0 else 1 if r >= 0.8 else 0
         lines += ["", f"Speed-ups are against `{REF}`, over the {len(common)} queries every run finished.", ""]
+    if ref and common and all(perf[l]["q"][q].get("usage") for l in labels for q in common):
+        lines += ["## Resource usage", "",
+                  "The whole engine container, from the kernel's counters. Queries: the best run of each of the "
+                  f"{len(common)} queries. Write: the INSERT of lineitem.", "",
+                  "| Run | CPU time, queries | vs Spark | CPU cores in use (avg) | Peak memory, queries | Local disk written | "
+                  "Read over the network | CPU time, write | Peak memory, write |", "|---|" + "---|" * 8]
+        ref_cpu = sum(ref["q"][q]["usage"]["cpu_s"] for q in common)
+        for l in labels:
+            us = [perf[l]["q"][q]["usage"] for q in common]
+            cpu, disk, net = (sum(u[k] for u in us) for k in ("cpu_s", "disk_mb", "net_read_mb"))
+            peak, secs = max(u["peak_mb"] for u in us), sum(perf[l]["q"][q]["best"] for q in common)
+            wu = (perf[l]["write"] or {}).get("usage")
+            lines.append(f"| {l} | {cpu:.0f} s | {cpu / ref_cpu:.0%} | {cpu / secs:.1f} | {peak / 1024:.1f} GB | {disk / 1024:.1f} GB | "
+                         f"{net / 1024:.1f} GB | " + (f"{wu['cpu_s']:.0f} s | {wu['peak_mb'] / 1024:.1f} GB |" if wu else "- | - |"))
+            scores[l]["usage"] = {"cpu_s": round(cpu, 1), "cpu_vs_spark": round(cpu / ref_cpu, 2), "peak_mb": peak,
+                                  "disk_mb": round(disk), "net_read_mb": round(net), "write": wu}
+        lines += ["", "Peak memory is heap and off-heap memory the engine really touched, without the page cache. It depends on "
+                  "the settings: plain Spark gets an 8 GB heap, Comet and Gluten 3 GB of heap and 6 GB off-heap, and Sail "
+                  "manages its own memory. A JVM keeps memory it has used, so read it as the size the container needs, "
+                  "not as the least the engine can run with.", ""]
     lines += ["## Notes", "",
-              "- Gluten with ANSI mode on runs the whole job on Spark (0 native operators), with the small JVM heap "
-              "set for native engines; that is why its SF 10 write ran out of heap. Not a Gluten defect.",
+              "- Gluten with ANSI mode on (Spark 4's default) runs the whole job on Spark: 0 native operators.",
+              "- Gluten 1.8.0 with vended credentials: the Iceberg scans go back to Spark, which uses the user's own "
+              "credentials, and only the operators after the scan run native. Its native Iceberg write doesn't fall "
+              "back and fails; `spark.gluten.sql.columnar.iceberg.enableNativeWrite=false` gives the write back to "
+              "Spark (the `gluten-vended-sparkwrite` run).",
+              "- In the `static` Gluten runs the catalog is asked for remote signing, so it vends no keys: any S3 key in "
+              "Iceberg's FileIO makes Gluten 1.8.0 drop its native scan. Velox reads with the static `fs.s3a` key.",
               "- Lakekeeper gives table metadata to anyone with `describe`; the `select` grant is enforced when it vends "
-              "storage credentials. An engine reading with its own static key (Gluten, Sail 0.8.0) skips that grant: "
-              "see anna's rows above. Comet and plain Spark use the vended credentials, so the grant holds.",
+              "storage credentials. A session holding a static key can go around that grant: with Sail 0.8.0 anna reads "
+              "the table itself, and with static-key Gluten the table is denied but its data files can be read "
+              "directly. Every run with only vended credentials keeps the grant.",
               "- Sail 0.8.0 places a new table at `<warehouse>/<table name>/` and refuses a path that already holds "
               "files, so re-creating a dropped table's name fails while the catalog still keeps its files. The lab "
               "uses a new name each run.",
