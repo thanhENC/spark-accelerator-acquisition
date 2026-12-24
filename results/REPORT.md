@@ -99,6 +99,19 @@ Peak memory is heap and off-heap memory the engine really touched, without the p
 - Sail 0.8.0 places a new table at `<warehouse>/<table name>/` and refuses a path that already holds files, so re-creating a dropped table's name fails while the catalog still keeps its files. The lab uses a new name each run.
 - One machine, `local[N]` with the engine container's CPUs (Sail: as many task slots), same data for all.
 
+## Through Spark Connect
+
+Every engine behind the same interface: a Spark Connect server in the engine container and the same Python client, as in a notebook. Plain Spark, Comet and Gluten run inside Spark's own Connect server; Sail is its own server. Each identity gets its own server, logged in as that user. The client counts the operators from the metrics the server returns, which leave out the ones inside subqueries. Compare the rows with each other, not with the main table: here a query is sent to the server and planned inside the timed part. Gluten runs with ANSI mode off, so `spark-vended-ansioff` is its closest baseline. Median of 5 timed runs after 1 warm-up.
+
+| Run | OK | Total s | Speed-up, total | Speed-up, median query | Native operators | Native scans | Results ≠ Spark | Write lineitem | Grants as expected | CPU time vs Spark |
+|---|---|---|---|---|---|---|---|---|---|---|
+| comet-vended-bridge | 22/22 | 144.8 | 1.78x | 1.72x | 100% | 78/78 | 0 | 46.16s native | yes | 57% |
+| gluten-static-ansioff | 22/22 | 126.8 | 2.03x | 1.62x | 100% | 78/78 | 0 | 78.637s native | no | 46% |
+| gluten-vended-sparkwrite | 22/22 | 239.7 | 1.07x | 0.96x | 80% | 0/78 | 0 | 120.38s | yes | 95% |
+| sail-static | 22/22 | 37.8 | 6.81x | 7.09x | 100% | all | 0 | 23.127s native | no | 13% |
+| spark-vended-ansioff | 22/22 | 256.9 | 1.00x | 0.99x | 0% | 0/78 | 0 | 114.93s | - | 100% |
+| spark-vended | 22/22 | 257.4 | 1.00x | 1.00x | 0% | 0/78 | 0 | 122.379s | yes | 100% |
+
 ## On Kubernetes
 
 The same tables and queries on a k3d cluster (v1.35.5+k3s1, 2 nodes) on the same machine: a driver pod and 2 executor pods with 4 cores each, one per node, so shuffles go over the pod network. All nodes share one machine, so this shows that an engine works with separate executors, not how it scales out. Median of 3 timed runs after 1 warm-up.
