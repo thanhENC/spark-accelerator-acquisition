@@ -1,5 +1,5 @@
 variable "scale_factor" {
-  description = "TPC-H scale factor: 1 is a quick check (~10 min), 10 is the published run (~2 h on 8 CPUs)."
+  description = "TPC-H scale factor: 1 is a quick check (~30 min with runs = 2), 10 is the published run (~2.5 h on 8 CPUs)."
   type        = number
   default     = 10
 }

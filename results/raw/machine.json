@@ -1,0 +1,1 @@
+{"cpu": "Intel(R) Xeon(R) Platinum 8163 CPU @ 2.50GHz", "machine_cpus": 10, "machine_memory_gb": 18, "kernel": "6.8.0-88-generic", "container_cpus": 8.0, "container_memory_gb": 12.0, "java": "openjdk version \"21.0.11\" 2026-04-21 LTS"}

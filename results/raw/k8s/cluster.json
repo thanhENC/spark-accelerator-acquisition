@@ -1,0 +1,1 @@
+{"kubernetes": "v1.35.5+k3s1", "nodes": 2, "executors": 2, "executor_cores": 4}
