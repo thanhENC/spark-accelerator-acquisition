@@ -6,3 +6,4 @@ terraform.tfstate*
 .terraform.lock.hcl
 terraform.tfvars
 results/benchmark.log
+my-results/

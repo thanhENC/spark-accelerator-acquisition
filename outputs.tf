@@ -1,5 +1,5 @@
 output "report" {
-  value = var.run_benchmark ? "${abspath(path.root)}/results/REPORT.md" : "benchmark not run (run_benchmark = false)"
+  value = var.run_benchmark ? "${abspath(path.root)}/${var.results_dir}/REPORT.md" : "benchmark not run (run_benchmark = false)"
 }
 
 output "next" {

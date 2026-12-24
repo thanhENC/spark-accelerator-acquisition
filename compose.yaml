@@ -178,7 +178,7 @@ services:
       STATIC_S3_SECRET_KEY: lab-root-secret
     volumes:
       - ./bench:/bench:ro
-      - ./results:/results
+      - ./${RESULTS_DIR:-my-results}:/results
       - data:/data
     cpus: ${BENCH_CPUS:-8}
     mem_limit: ${BENCH_MEMORY:-12g}
@@ -202,7 +202,7 @@ services:
       AWS_ALLOW_HTTP: "true"
     volumes:
       - ./bench:/bench:ro
-      - ./results:/results
+      - ./${RESULTS_DIR:-my-results}:/results
       - data:/data
     cpus: ${BENCH_CPUS:-8}
     mem_limit: ${BENCH_MEMORY:-12g}

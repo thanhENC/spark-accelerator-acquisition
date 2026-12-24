@@ -2,6 +2,8 @@
 
     python3 bench/report.py [results]
 
+Times are the median of the timed runs.
+
 Scores follow the scorecard's 0-3 scale for the criteria this lab measures (S1, F1, W1, W2, W3,
 P1, P3). Plain Spark with vended credentials is the reference every engine is compared with.
 """
@@ -27,7 +29,7 @@ def load(path):
             out["q"][r["query"]] = r
         elif "target" in r:
             out["write"] = r
-        elif "total_best_s" in r:
+        elif "total_s" in r:
             out["summary"] = r
     return out
 
@@ -67,6 +69,43 @@ def scan_share(rows):
     return n, d
 
 
+def grants_ok(rows):
+    got = [r for r in rows if "action" in r]
+    return "-" if not got else "yes" if len(got) == 6 and all(r["pass"] for r in got) else "no"
+
+
+def k8s_section(raw):
+    """The extra run on Kubernetes (k8s/run.sh): the same queries with a driver pod and executor pods."""
+    perf = {p.stem.removeprefix("perf-"): load(p) for p in sorted(raw.glob("perf-*.jsonl"))}
+    ref = perf.get(REF)
+    if not ref:
+        return []
+    common = [q for q in ref["q"] if all(r["q"].get(q) and not r["q"][q]["error"] for r in perf.values())]
+    first = next(iter(ref["q"].values()))
+    info = json.loads((raw / "cluster.json").read_text()) if (raw / "cluster.json").exists() else {}
+    out = ["## On Kubernetes", "",
+           f"The same tables and queries on a k3d cluster ({info.get('kubernetes', '?')}, {info.get('nodes', '?')} nodes) on the same "
+           f"machine: a driver pod and {info.get('executors', '?')} executor pods with {info.get('executor_cores', '?')} cores each, one per node, "
+           "so shuffles go over the pod network. All nodes share one machine, so this shows that an engine works "
+           f"with separate executors, not how it scales out. Median of {len(first['times'])} timed runs after "
+           f"{len(first.get('warmup', []))} warm-up.", "",
+           "| Run | OK | Total s | Speed-up, total | Speed-up, median query | Native operators | Native scans | Results ≠ Spark | Write lineitem | Grants as expected |",
+           "|" + "---|" * 10]
+    grants = by_label(raw / "grants.jsonl")
+    reft = sum(ref["q"][q]["seconds"] for q in common)
+    for l, run in perf.items():
+        tot = sum(run["q"][q]["seconds"] for q in common)
+        med = statistics.median(ref["q"][q]["seconds"] / run["q"][q]["seconds"] for q in common) if common else 0
+        diff = sum(run["q"][q]["digest"] != ref["q"][q]["digest"] for q in common)
+        w = run["write"] or {}
+        wt = "failed" if not w or w.get("error") else f"{w['seconds']}s" + (" native" if w.get("plan_native") else "")
+        n, d = scan_share(run["q"].values())
+        ok = sum(1 for r in run["q"].values() if not r["error"])
+        out.append(f"| {l} | {ok}/{len(run['q'])} | {tot:.1f} | {reft / tot if tot else 0:.2f}x | {med:.2f}x | {share(run):.0%} | "
+                   f"{n}/{d} | {diff} | {wt} | {grants_ok(grants.get(l, []))} |")
+    return out + [""]
+
+
 def main():
     raw = ROOT / "raw"
     checks = by_label(raw / "checks.jsonl")
@@ -79,6 +118,12 @@ def main():
               "storage on Silo (S3 API) with STS. `vended` = Spark has no storage keys and reads with the catalog's "
               "per-table credentials; `static` = one bucket-wide key, only to measure an engine that can't use "
               "vended credentials.", ""]
+
+    machine = json.loads((raw / "machine.json").read_text()) if (raw / "machine.json").exists() else None
+    if machine:
+        lines += [f"Machine: {machine['cpu']}, {machine['machine_cpus']} CPUs, {machine['machine_memory_gb']} GB, Linux "
+                  f"{machine['kernel']}. Engine container: {machine['container_cpus']:g} CPUs, "
+                  f"{machine['container_memory_gb']:g} GB, {machine['java']}.", ""]
 
     lines += ["## Credential checks (TPC-H Q1, Q3, Q6 and a CTAS)", "",
               "| Run | Queries OK | Native scans | Write | First error |", "|---|---|---|---|---|"]
@@ -106,10 +151,11 @@ def main():
     if grants:
         lines += ["## Per-user grants with the engine on", "",
                   "peter may read `tpch` and write `peter_ws`, not `tpch_write`; anna may do neither, nor read "
-                  "a data file around the catalog. A cell is the outcome, ✗ when it is not the expected one.", ""]
+                  "a data file around the catalog. A cell is the outcome, ✗ when it is not the expected one. `comet-vended` is "
+                  "Comet without the lab's credential bridge.", ""]
         cols = [(i, a) for i in ("peter", "anna") for a in [x[0] for x in GRANT_TESTS[i]]]
-        lines.append("| Run | " + " | ".join(f"{i}: {a}" for i, a in cols) + " | All as expected |")
-        lines.append("|---|" + "---|" * (len(cols) + 1))
+        lines.append("| Run | " + " | ".join(f"{i}: {a}" for i, a in cols) + " | Native scans in peter's read | All as expected |")
+        lines.append("|---|" + "---|" * (len(cols) + 2))
         for label, rows in grants.items():
             got = {(r["identity"], r["action"]): r for r in rows if "action" in r}
             cells = []
@@ -117,7 +163,9 @@ def main():
                 r = got.get(c)
                 cells.append("-" if not r else r["outcome"] + ("" if r["pass"] else " ✗"))
             all_ok = len(got) == len(cols) and all(r["pass"] for r in got.values()) and not any(r.get("crashed") for r in rows)
-            lines.append(f"| {label} | " + " | ".join(cells) + f" | {'yes' if all_ok else 'no'} |")
+            p = got.get(("peter", "read tpch"), {})
+            ns = "all" if label.startswith("sail") else f"{p['native_scans']}/{p['scans']}" if "scans" in p else "-"
+            lines.append(f"| {label} | " + " | ".join(cells) + f" | {ns} | {'yes' if all_ok else 'no'} |")
             grants[label] = {"all_as_expected": all_ok,
                              "unexpected": [f"{i}: {a}: {got[(i, a)]['outcome']} ({(got[(i, a)].get('error') or '')[:120]})"
                                             for i, a in cols if (i, a) in got and not got[(i, a)]["pass"]]}
@@ -125,7 +173,9 @@ def main():
 
     scores = {}
     if ref:
-        lines += ["## TPC-H, all 22 queries (best of the runs, seconds)", ""]
+        first = next(iter(ref["q"].values()))
+        timed, warm = len(first["times"]), len(first.get("warmup", []))
+        lines += [f"## TPC-H, all 22 queries (median of {timed} timed runs after {warm} warm-up, seconds)", ""]
         labels = [l for l in perf if perf[l]]
         lines.append("| Query | " + " | ".join(labels) + " |")
         lines.append("|---|" + "---|" * len(labels))
@@ -137,25 +187,32 @@ def main():
                     cells.append("error")
                 else:
                     mark = "" if l == REF or r.get("digest") == ref["q"][q].get("digest") else " ≠"
-                    cells.append(f"{r['best']:.1f}{mark}")
+                    cells.append(f"{r['seconds']:.1f}{mark}")
             lines.append(f"| Q{q} | " + " | ".join(cells) + " |")
-        lines += ["", "≠ = result differs from plain Spark (order-insensitive digest, floats rounded to 2 places).", ""]
+        lines += ["", "≠ = result differs from plain Spark (order-insensitive digest, floats rounded to 2 places). The times "
+                  "are rounded here; the totals and speed-ups below use the unrounded ones. Every single run, "
+                  "warm-ups included, is in `raw/perf-*.jsonl`.", ""]
 
         lines += ["## Summary", "", "| Run | OK | Total s (queries all runs finished) | Speed-up, total | Speed-up, median query | "
-                  "Native operators | Results ≠ Spark | CTAS lineitem |", "|---|---|---|---|---|---|---|---|"]
+                  "Speed-up, total, vs Spark with ANSI off | Spread between runs | Native operators | Results ≠ Spark | Write lineitem (INSERT, once) |", "|" + "---|" * 10]
         common = [q for q in ref["q"] if all(perf[l]["q"].get(q) and not perf[l]["q"][q]["error"] for l in labels)]
         for l in labels:
             run = perf[l]
             ok = sum(1 for r in run["q"].values() if not r["error"])
-            tot = sum(run["q"][q]["best"] for q in common)
-            reft = sum(ref["q"][q]["best"] for q in common)
-            ups = [ref["q"][q]["best"] / run["q"][q]["best"] for q in common if run["q"][q]["best"]]
+            tot = sum(run["q"][q]["seconds"] for q in common)
+            reft = sum(ref["q"][q]["seconds"] for q in common)
+            ups = [ref["q"][q]["seconds"] / run["q"][q]["seconds"] for q in common if run["q"][q]["seconds"]]
             med = statistics.median(ups) if ups else 0
             diff = sum(1 for q in common if run["q"][q].get("digest") != ref["q"][q].get("digest"))
             w = run["write"] or {}
             wt = "failed" if w.get("error") or not w else f"{w['seconds']}s" + (" native" if w.get("plan_native") or l.startswith("sail") else "")
             sh = 1.0 if l.startswith("sail") else share(run)
+            off = perf.get(REF + "-ansioff")
+            no_ansi = not next(iter(run["q"].values()))["ansi"]
+            vs_off = sum(off["q"][q]["seconds"] for q in common) / tot if off and no_ansi and tot else None
+            spread = statistics.median(max(r["times"]) / min(r["times"]) - 1 for r in (run["q"][q] for q in common)) if common else 0
             lines.append(f"| {l} | {ok}/{len(run['q'])} | {tot:.1f} | {reft / tot if tot else 0:.2f}x | {med:.2f}x | "
+                         f"{f'{vs_off:.2f}x' if vs_off else '-'} | {spread:.0%} | "
                          f"{sh:.0%} | {diff} | {wt} |")
             n = sum(r["native_scans"] for r in run["q"].values())
             d = sum(r["scans"] for r in run["q"].values())
@@ -164,6 +221,7 @@ def main():
             ref_w = (ref["write"] or {}).get("seconds")
             scores[l] = {
                 "ok": ok, "of": len(run["q"]), "speedup_median": round(med, 2), "speedup_total": round(reft / tot, 2) if tot else None,
+                "speedup_total_vs_ansi_off": round(vs_off, 2) if vs_off else None, "spread": round(spread, 3),
                 "native_share": round(sh, 2), "native_scans": n, "scans": d, "results_differ": diff,
                 "write_s": w.get("seconds"), "write_ratio": round(ref_w / w["seconds"], 2) if ref_w and w.get("seconds") else None,
                 "W1": 3 if diff == 0 and ok == len(run["q"]) else (1 if diff <= 2 else 0),
@@ -174,10 +232,12 @@ def main():
             if scores[l]["write_ratio"] is not None:
                 r = scores[l]["write_ratio"]
                 scores[l]["P3"] = 3 if r >= 1.2 else 2 if r >= 1.0 else 1 if r >= 0.8 else 0
-        lines += ["", f"Speed-ups are against `{REF}`, over the {len(common)} queries every run finished.", ""]
+        lines += ["", f"Speed-ups are against `{REF}`, over the {len(common)} queries every run finished. Gluten "
+                  "needs ANSI mode off, so it is also compared with plain Spark with ANSI off. Spread: how much slower the "
+                  "slowest timed run of a query was than its fastest, for the median query.", ""]
     if ref and common and all(perf[l]["q"][q].get("usage") for l in labels for q in common):
         lines += ["## Resource usage", "",
-                  "The whole engine container, from the kernel's counters. Queries: the best run of each of the "
+                  "The whole engine container, from the kernel's counters. Queries: the median run of each of the "
                   f"{len(common)} queries. Write: the INSERT of lineitem.", "",
                   "| Run | CPU time, queries | vs Spark | CPU cores in use (avg) | Peak memory, queries | Local disk written | "
                   "Read over the network | CPU time, write | Peak memory, write |", "|---|" + "---|" * 8]
@@ -185,7 +245,7 @@ def main():
         for l in labels:
             us = [perf[l]["q"][q]["usage"] for q in common]
             cpu, disk, net = (sum(u[k] for u in us) for k in ("cpu_s", "disk_mb", "net_read_mb"))
-            peak, secs = max(u["peak_mb"] for u in us), sum(perf[l]["q"][q]["best"] for q in common)
+            peak, secs = max(u["peak_mb"] for u in us), sum(perf[l]["q"][q]["seconds"] for q in common)
             wu = (perf[l]["write"] or {}).get("usage")
             lines.append(f"| {l} | {cpu:.0f} s | {cpu / ref_cpu:.0%} | {cpu / secs:.1f} | {peak / 1024:.1f} GB | {disk / 1024:.1f} GB | "
                          f"{net / 1024:.1f} GB | " + (f"{wu['cpu_s']:.0f} s | {wu['peak_mb'] / 1024:.1f} GB |" if wu else "- | - |"))
@@ -210,7 +270,8 @@ def main():
               "- Sail 0.8.0 places a new table at `<warehouse>/<table name>/` and refuses a path that already holds "
               "files, so re-creating a dropped table's name fails while the catalog still keeps its files. The lab "
               "uses a new name each run.",
-              "- One machine, `local[8]` (Sail: 8 task slots), 12 GB for the engine container, same data for all.", ""]
+              "- One machine, `local[N]` with the engine container's CPUs (Sail: as many task slots), same data for all.", ""]
+    lines += k8s_section(raw / "k8s")
 
     # S1: does the engine read natively with nothing but the catalog's vended credentials?
     def s1(plain, extended):

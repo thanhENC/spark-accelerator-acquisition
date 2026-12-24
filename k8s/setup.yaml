@@ -1,0 +1,10 @@
+# What a Spark driver pod needs to start its executors.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: spark, namespace: default}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: spark-edit, namespace: default}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: edit}
+subjects: [{kind: ServiceAccount, name: spark, namespace: default}]

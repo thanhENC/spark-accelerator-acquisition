@@ -5,9 +5,10 @@ docs); each one says where it comes from. Blank = not tested, which counts as 0.
 """
 
 import json
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent / "results"
+ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "results"
 
 # The scorecard template: id, area, criterion, weight (they add up to 100).
 CRITERIA = [
@@ -85,7 +86,7 @@ def main():
         out.append(f"| {cid} | {name} | {w} | " + " | ".join(cells) + " |")
     out += ["", "Measured numbers behind the lab scores: [REPORT.md](REPORT.md).", ""]
     (ROOT / "SCORECARD.md").write_text("\n".join(out))
-    print(f"results/SCORECARD.md: " + ", ".join(f"{c} {total(i):.0%} ({gate_state(i)})" for i, c in enumerate(cands)))
+    print("SCORECARD.md: " + ", ".join(f"{c} {total(i):.0%} ({gate_state(i)})" for i, c in enumerate(cands)))
 
 
 if __name__ == "__main__":
