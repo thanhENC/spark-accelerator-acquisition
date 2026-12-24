@@ -5,15 +5,27 @@ variable "scale_factor" {
 }
 
 variable "runs" {
-  description = "Timed runs per query; the best one counts."
+  description = "Timed runs per query; the median counts."
   type        = number
-  default     = 2
+  default     = 5
+}
+
+variable "warmup" {
+  description = "Runs per query before the timed ones; recorded, not counted."
+  type        = number
+  default     = 1
+}
+
+variable "results_dir" {
+  description = "Where your results go, relative to the repo. results/ holds the published ones."
+  type        = string
+  default     = "my-results"
 }
 
 variable "engines" {
   description = "Spark runs to time (see bench/run.sh). Credential and grant checks always cover all of them."
   type        = list(string)
-  default     = ["spark-vended", "comet-vended-bridge", "gluten-vended-sparkwrite", "gluten-static-ansioff"]
+  default     = ["spark-vended", "spark-vended-ansioff", "comet-vended-bridge", "gluten-vended-sparkwrite", "gluten-static-ansioff"]
 }
 
 variable "include_sail" {

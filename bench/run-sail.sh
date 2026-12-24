@@ -7,17 +7,17 @@
 # Storage: Sail 0.8.0 does not use the catalog's vended credentials (that is on Sail's main
 # branch, not released), so it reads and writes with one static key from the environment.
 # Set SAIL_VENDED=true to test a Sail build that has vended credentials.
-#   RUNS (2)  STEPS ("checks grants perf")  RUN_TIMEOUT (5400 s)  SAIL_VENDED (false)
+#   RUNS (5)  WARMUP (1)  STEPS ("checks grants perf")  RUN_TIMEOUT (14400 s)  SAIL_VENDED (false)
 set -uo pipefail
-RUNS="${RUNS:-2}"; STEPS="${STEPS:-checks grants perf}"; RUN_TIMEOUT="${RUN_TIMEOUT:-5400}"
+RUNS="${RUNS:-5}"; WARMUP="${WARMUP:-1}"; STEPS="${STEPS:-checks grants perf}"; RUN_TIMEOUT="${RUN_TIMEOUT:-14400}"
 SAIL_VENDED="${SAIL_VENDED:-false}"
 OUT=/results/raw; mkdir -p "$OUT" /data/logs
 B=/bench/bench.py
 CAT='type="iceberg-rest", name="bench", uri="http://lakekeeper:8181/catalog", warehouse="bench"'
 if [ "$SAIL_VENDED" = true ]; then
-  LABEL=sail-vended; CAT="$CAT, access_delegation=\"vended-credentials\", vended_credentials=true"; STORAGE=()
+  LABEL=sail-vended; CREDS=vended; CAT="$CAT, access_delegation=\"vended-credentials\", vended_credentials=true"; STORAGE=()
 else
-  LABEL=sail-static; STORAGE=(AWS_ACCESS_KEY_ID="$STATIC_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$STATIC_S3_SECRET_KEY")
+  LABEL=sail-static; CREDS=static; STORAGE=(AWS_ACCESS_KEY_ID="$STATIC_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$STATIC_S3_SECRET_KEY")
 fi
 
 start_sail() {  # start_sail <identity>
@@ -49,15 +49,15 @@ PY
 }
 one() {  # one() <file> <prefix> <bench.py args...>
   local file=$1 prefix=$2; shift 2
-  timeout "$RUN_TIMEOUT" python3 "$B" "$@" --engine sail --label "$LABEL" 2>>/data/logs/sail-client.log \
+  timeout "$RUN_TIMEOUT" python3 "$B" "$@" --engine sail --creds "$CREDS" --label "$LABEL" 2>>/data/logs/sail-client.log \
     | grep --line-buffered -E "^($prefix) " | sed -u 's/^[A-Z]* //' | tee -a "$file" | cut -c1-200
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "{\"label\": \"$LABEL\", \"crashed\": true}" >> "$file"; tail -5 /data/logs/sail-client.log; }
 }
 echo "=== $(sail --version 2>/dev/null || echo sail) as $LABEL"
 for step in $STEPS; do case $step in
-  checks) start_sail pipeline && { drop_label "$OUT/checks.jsonl"; one "$OUT/checks.jsonl" "RESULT|WRITE|SUMMARY" run --queries 1,3,6 --runs 1 --write; } ;;
+  checks) start_sail pipeline && { drop_label "$OUT/checks.jsonl"; one "$OUT/checks.jsonl" "RESULT|WRITE|SUMMARY" run --queries 1,3,6 --warmup 0 --runs 1 --write; } ;;
   grants) drop_label "$OUT/grants.jsonl"
           for id in peter anna; do echo "=== grants $LABEL as $id"; start_sail "$id" && one "$OUT/grants.jsonl" GRANT grants --identity "$id"; done ;;
-  perf)   start_sail pipeline && { rm -f "$OUT/perf-$LABEL.jsonl"; one "$OUT/perf-$LABEL.jsonl" "RESULT|WRITE|SUMMARY" run --runs "$RUNS" --write; } ;;
+  perf)   start_sail pipeline && { rm -f "$OUT/perf-$LABEL.jsonl"; one "$OUT/perf-$LABEL.jsonl" "RESULT|WRITE|SUMMARY" run --warmup "$WARMUP" --runs "$RUNS" --write; } ;;
 esac; done
 stop_sail; echo "=== done"

@@ -2,7 +2,7 @@
 #
 # Everything runs in Docker on this machine. compose.yaml describes the stack; Terraform checks
 # the machine, gets the images, starts the stack and runs the benchmark job.
-# `terraform destroy` removes the containers and volumes; results/ stays.
+# `terraform destroy` removes the containers and volumes; the results stay.
 # It uses only Terraform's built-in terraform_data, so there are no providers to download.
 
 terraform {
@@ -17,6 +17,7 @@ locals {
     BENCH_MEMORY         = var.bench_memory
     SPARK_IMAGE          = var.spark_image
     SAIL_IMAGE           = var.sail_image
+    RESULTS_DIR          = var.results_dir
   }
   # Any change to these files rebuilds the images (when build_images = true).
   image_sources = sha1(join("", [for f in sort(concat(
@@ -64,17 +65,18 @@ resource "terraform_data" "stack" {
 resource "terraform_data" "benchmark" {
   count            = var.run_benchmark ? 1 : 0
   depends_on       = [terraform_data.stack]
-  triggers_replace = [var.scale_factor, var.runs, join(" ", var.engines), var.include_sail, var.run_id]
+  triggers_replace = [var.scale_factor, var.runs, var.warmup, var.results_dir, join(" ", var.engines), var.include_sail, var.run_id]
   provisioner "local-exec" {
     working_dir = local.root
     environment = merge(local.env, {
       SF     = tostring(var.scale_factor)
       RUNS   = tostring(var.runs)
+      WARMUP = tostring(var.warmup)
       PERF   = join(" ", var.engines)
       SAIL   = tostring(var.include_sail)
       REPORT = "false"
     })
-    command = "scripts/benchmark.sh 2>&1 | tee results/benchmark.log"
+    command = "mkdir -p $RESULTS_DIR && scripts/benchmark.sh 2>&1 | tee $RESULTS_DIR/benchmark.log"
     # tee hides the job's exit code; pipefail makes a failed job fail the apply
     interpreter = ["/bin/bash", "-o", "pipefail", "-c"]
   }

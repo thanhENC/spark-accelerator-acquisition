@@ -3,7 +3,7 @@ catalog (Lakekeeper) that vends short-lived per-table credentials, the way a gov
 
     python3 bench.py gen --sf 10                        # DuckDB dbgen -> /data/parquet + queries
     spark-submit bench.py load                          # plain Spark: Parquet -> Iceberg via the catalog
-    spark-submit bench.py run --engine comet --creds vended --bridge --runs 2 --write
+    spark-submit bench.py run --engine comet --creds vended --bridge --runs 5 --write
 
 Credential modes:
   vended  Spark gets no storage keys. Every file is read with the credentials the catalog vends
@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import statistics
 import sys
 import threading
 import time
@@ -147,7 +148,7 @@ def session(args, name):
         conf["spark.memory.offHeap.size"] = args.offheap
     if not args.native_write:  # Gluten 1.8: its native Iceberg writer can't use vended credentials
         conf["spark.gluten.sql.columnar.iceberg.enableNativeWrite"] = "false"
-    b = SparkSession.builder.master(f"local[{args.cores}]").appName(name)
+    b = SparkSession.builder.master(os.environ.get("BENCH_MASTER") or f"local[{args.cores}]").appName(name)
     for k, v in conf.items():
         b = b.config(k, v)
     return b.getOrCreate()
@@ -216,13 +217,17 @@ class Usage:
                     off-heap, without the page cache)
       disk_mb       written to local disk by the engine's processes: shuffle and spill (/proc/*/io)
       net_read_mb   received over the network: mostly table data from the object store (/proc/net/dev)
-    The object store and the catalog run in their own containers and are not counted."""
+    The object store and the catalog run in their own containers and are not counted.
+    Off on Kubernetes (BENCH_USAGE=off): the executors are other pods, which these counters don't see."""
+
+    ON = os.environ.get("BENCH_USAGE") != "off"
 
     CG = "/sys/fs/cgroup"
 
     def __init__(self):
         self.peak = 0
-        threading.Thread(target=self._sample, daemon=True).start()
+        if self.ON:
+            threading.Thread(target=self._sample, daemon=True).start()
 
     def _memory(self):
         with open(f"{self.CG}/memory.stat") as f:
@@ -248,9 +253,12 @@ class Usage:
         return cpu, disk, net
 
     def start(self):
-        self.before, self.peak = self._counters(), self._memory()
+        if self.ON:
+            self.before, self.peak = self._counters(), self._memory()
 
     def stop(self):
+        if not self.ON:
+            return None
         (c0, d0, n0), (c1, d1, n1) = self.before, self._counters()
         return {"cpu_s": round(c1 - c0, 2), "peak_mb": round(max(self.peak, self._memory()) / 2**20),
                 "disk_mb": round(max(d1 - d0, 0) / 2**20, 1), "net_read_mb": round((n1 - n0) / 2**20, 1)}
@@ -269,27 +277,31 @@ def run(args):
     usage = Usage()
     for n in wanted:
         sql = queries[str(n)].strip().rstrip(";")
-        times, used, err, rows, plan = [], [], None, None, ""
-        for _ in range(args.runs):
+        warm, times, used, err, rows, plan = [], [], [], None, None, ""
+        for i in range(args.warmup + args.runs):
             try:
                 df = spark.sql(sql)
                 usage.start()
                 t = time.time()
                 rows = df.collect()
-                times.append(round(time.time() - t, 3))
-                used.append(usage.stop())
+                (warm if i < args.warmup else times).append(round(time.time() - t, 3))
+                spent = usage.stop()
+                if i >= args.warmup:
+                    used.append(spent)
                 if args.engine != "sail":  # Spark Connect has no JVM plan to read
                     plan = df._jdf.queryExecution().executedPlan().toString()
             except Exception as e:  # record it and go on
                 err = first_line(e)
                 break
         native, ops, nscans, scans = native_share(plan, args.engine) if plan else (0, 0, 0, 0)
-        res = {**base, "query": n, "times": times, "best": min(times) if times and not err else None,
+        good = bool(times) and not err
+        mid = statistics.median_low(times) if good else None  # a run that happened, so its usage is known
+        res = {**base, "query": n, "warmup": warm, "times": times, "seconds": mid, "best": min(times) if good else None,
                "native_ops": native, "ops": ops, "native_scans": nscans, "scans": scans, "error": err,
-               "usage": used[times.index(min(times))] if times and not err else None}  # of the best run
+               "usage": used[times.index(mid)] if good else None}  # of the median run
         if rows is not None and not err:
             res["digest"], res["rows"] = digest(rows)
-            total += res["best"]
+            total += res["seconds"]
             ok += 1
         print("RESULT " + json.dumps(res), flush=True)
     if args.write:
@@ -323,7 +335,7 @@ def run(args):
         except Exception:
             pass
         print("WRITE " + json.dumps(w), flush=True)
-    print("SUMMARY " + json.dumps({**base, "ok": ok, "of": len(wanted), "total_best_s": round(total, 2)}), flush=True)
+    print("SUMMARY " + json.dumps({**base, "ok": ok, "of": len(wanted), "total_s": round(total, 2)}), flush=True)
     spark.stop()
 
 
@@ -407,7 +419,8 @@ def main():
                            help="Gluten: let Spark write Iceberg tables")
             r.add_argument("--offheap", default=os.environ.get("BENCH_OFFHEAP", "6g"))
         if name == "run":
-            r.add_argument("--runs", type=int, default=2)
+            r.add_argument("--runs", type=int, default=5, help="timed runs per query; the median counts")
+            r.add_argument("--warmup", type=int, default=1, help="runs per query before the timed ones; recorded, not counted")
             r.add_argument("--queries", default="")
             r.add_argument("--write", action="store_true", help="also time a CTAS of lineitem")
     args = p.parse_args()
