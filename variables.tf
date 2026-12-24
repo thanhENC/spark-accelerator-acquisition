@@ -13,7 +13,7 @@ variable "runs" {
 variable "engines" {
   description = "Spark runs to time (see bench/run.sh). Credential and grant checks always cover all of them."
   type        = list(string)
-  default     = ["spark-vended", "comet-vended-bridge", "gluten-static-ansioff"]
+  default     = ["spark-vended", "comet-vended-bridge", "gluten-vended-sparkwrite", "gluten-static-ansioff"]
 }
 
 variable "include_sail" {
@@ -43,7 +43,7 @@ variable "build_images" {
 variable "spark_image" {
   description = "Spark 4.1.2 with Iceberg, Comet, Gluten and the lab's credential bridge."
   type        = string
-  default     = "docker.io/thanhenc/saa-spark:4.1.2"
+  default     = "docker.io/thanhenc/saa-spark:4.1.2-comet1.3.0-gluten1.8.0"
 }
 
 variable "sail_image" {

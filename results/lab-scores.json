@@ -27,14 +27,19 @@
    "scans": 5
   },
   "gluten-vended": {
-   "ok": false,
+   "ok": true,
    "native_scans": 0,
    "scans": 5
   },
   "gluten-vended-ansioff": {
    "ok": false,
    "native_scans": 0,
-   "scans": 0
+   "scans": 5
+  },
+  "gluten-vended-sparkwrite": {
+   "ok": true,
+   "native_scans": 0,
+   "scans": 5
   },
   "gluten-static": {
    "ok": true,
@@ -61,17 +66,13 @@
    "all_as_expected": true,
    "unexpected": []
   },
-  "gluten-vended-ansioff": {
-   "all_as_expected": false,
-   "unexpected": [
-    "peter: read tpch: error (SparkException: Job aborted due to stage failure: Task 6 in stage 0.0 failed 1 times, most recent failure: Lost task 6.0)",
-    "peter: write peter_ws: error (SparkException: Job aborted due to stage failure: Task 0 in stage 1.0 failed 1 times, most recent failure: Lost task 0.0)"
-   ]
+  "gluten-vended-sparkwrite": {
+   "all_as_expected": true,
+   "unexpected": []
   },
   "gluten-static-ansioff": {
    "all_as_expected": false,
    "unexpected": [
-    "anna: read tpch: ok ()",
     "anna: read files directly: ok ()"
    ]
   },
@@ -87,53 +88,122 @@
   "comet-vended-bridge": {
    "ok": 22,
    "of": 22,
-   "speedup_median": 1.83,
-   "speedup_total": 1.93,
+   "speedup_median": 1.75,
+   "speedup_total": 1.81,
    "native_share": 0.96,
    "native_scans": 77,
    "scans": 77,
    "results_differ": 0,
-   "write_s": 44.461,
-   "write_ratio": 2.55,
+   "write_s": 45.114,
+   "write_ratio": 2.56,
    "W1": 3,
    "W2": 3,
    "P1": 3,
    "F1": 3,
-   "P3": 3
+   "P3": 3,
+   "usage": {
+    "cpu_s": 966.4,
+    "cpu_vs_spark": 0.55,
+    "peak_mb": 6184,
+    "disk_mb": 8762,
+    "net_read_mb": 10088,
+    "write": {
+     "cpu_s": 285.21,
+     "peak_mb": 4007,
+     "disk_mb": 0.2,
+     "net_read_mb": 1508.9
+    }
+   }
   },
   "gluten-static-ansioff": {
    "ok": 22,
    "of": 22,
-   "speedup_median": 1.72,
-   "speedup_total": 1.94,
-   "native_share": 0.95,
+   "speedup_median": 1.7,
+   "speedup_total": 2.06,
+   "native_share": 1.0,
    "native_scans": 77,
    "scans": 77,
    "results_differ": 0,
-   "write_s": 120.8,
-   "write_ratio": 0.94,
+   "write_s": 78.139,
+   "write_ratio": 1.48,
    "W1": 3,
    "W2": 3,
    "P1": 3,
    "F1": 3,
-   "P3": 1
+   "P3": 3,
+   "usage": {
+    "cpu_s": 790.3,
+    "cpu_vs_spark": 0.45,
+    "peak_mb": 5701,
+    "disk_mb": 8848,
+    "net_read_mb": 9897,
+    "write": {
+     "cpu_s": 493.56,
+     "peak_mb": 4935,
+     "disk_mb": 0.1,
+     "net_read_mb": 1504.8
+    }
+   }
+  },
+  "gluten-vended-sparkwrite": {
+   "ok": 22,
+   "of": 22,
+   "speedup_median": 1.01,
+   "speedup_total": 1.09,
+   "native_share": 0.81,
+   "native_scans": 0,
+   "scans": 77,
+   "results_differ": 0,
+   "write_s": 119.201,
+   "write_ratio": 0.97,
+   "W1": 3,
+   "W2": 3,
+   "P1": 1,
+   "F1": 0,
+   "P3": 1,
+   "usage": {
+    "cpu_s": 1635.8,
+    "cpu_vs_spark": 0.93,
+    "peak_mb": 5801,
+    "disk_mb": 8847,
+    "net_read_mb": 10223,
+    "write": {
+     "cpu_s": 784.31,
+     "peak_mb": 5386,
+     "disk_mb": 1512.9,
+     "net_read_mb": 1501.4
+    }
+   }
   },
   "sail-static": {
    "ok": 22,
    "of": 22,
-   "speedup_median": 8.07,
-   "speedup_total": 7.57,
+   "speedup_median": 8.01,
+   "speedup_total": 7.42,
    "native_share": 1.0,
    "native_scans": 22,
    "scans": 22,
    "results_differ": 0,
-   "write_s": 20.687,
-   "write_ratio": 5.48,
+   "write_s": 21.638,
+   "write_ratio": 5.35,
    "W1": 3,
    "W2": 3,
    "P1": 3,
    "F1": 3,
-   "P3": 3
+   "P3": 3,
+   "usage": {
+    "cpu_s": 217.4,
+    "cpu_vs_spark": 0.12,
+    "peak_mb": 3575,
+    "disk_mb": 0,
+    "net_read_mb": 9762,
+    "write": {
+     "cpu_s": 134.24,
+     "peak_mb": 2929,
+     "disk_mb": 0.0,
+     "net_read_mb": 1500.4
+    }
+   }
   },
   "spark-vended": {
    "ok": 22,
@@ -144,13 +214,26 @@
    "native_scans": 0,
    "scans": 77,
    "results_differ": 0,
-   "write_s": 113.42,
+   "write_s": 115.685,
    "write_ratio": 1.0,
    "W1": 3,
    "W2": 0,
    "P1": 1,
    "F1": 0,
-   "P3": 2
+   "P3": 2,
+   "usage": {
+    "cpu_s": 1764.5,
+    "cpu_vs_spark": 1.0,
+    "peak_mb": 9427,
+    "disk_mb": 21951,
+    "net_read_mb": 10252,
+    "write": {
+     "cpu_s": 757.04,
+     "peak_mb": 9415,
+     "disk_mb": 1512.8,
+     "net_read_mb": 1501.3
+    }
+   }
   }
  }
 }

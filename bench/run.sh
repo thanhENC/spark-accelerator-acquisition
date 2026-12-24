@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs inside the spark container: data, Iceberg tables, credential checks, then the benchmark.
-#   SF (10)  RUNS (2)  STEPS ("gen load checks perf")  PERF ("spark-vended comet-vended-bridge gluten-static")
+#   SF (10)  RUNS (2)  STEPS ("gen load checks grants perf")  PERF ("spark-vended comet-vended-bridge gluten-vended-sparkwrite gluten-static-ansioff")
 #   HEAP_PLAIN (8g)  HEAP_NATIVE (3g)  BENCH_OFFHEAP (6g)  RUN_TIMEOUT (5400 s per run)
 set -uo pipefail
 SF="${SF:-10}"; RUNS="${RUNS:-2}"; STEPS="${STEPS:-gen load checks grants perf}"
-PERF="${PERF:-spark-vended comet-vended-bridge gluten-static-ansioff}"
+PERF="${PERF:-spark-vended comet-vended-bridge gluten-vended-sparkwrite gluten-static-ansioff}"
 HEAP_PLAIN="${HEAP_PLAIN:-8g}"; HEAP_NATIVE="${HEAP_NATIVE:-3g}"; RUN_TIMEOUT="${RUN_TIMEOUT:-5400}"
 OUT=/results/raw; mkdir -p "$OUT" /data/logs
 GLUTEN_JAR="$(ls /opt/gluten/gluten-velox-bundle-*.jar | head -1)"
@@ -20,6 +20,7 @@ flags() {
     comet-static)               echo "--engine comet --creds static" ;;
     gluten-vended)              echo "--engine gluten --creds vended" ;;
     gluten-vended-ansioff)      echo "--engine gluten --creds vended --no-ansi" ;;
+    gluten-vended-sparkwrite)   echo "--engine gluten --creds vended --no-ansi --no-native-write" ;;
     gluten-static)              echo "--engine gluten --creds static" ;;
     gluten-static-ansioff)      echo "--engine gluten --creds static --no-ansi" ;;
     *) echo "unknown run $1" >&2; return 1 ;;
@@ -43,14 +44,14 @@ for step in $STEPS; do case $step in
   checks)
     # Can each engine read and write the tables with only the catalog's vended credentials?
     rm -f "$OUT/checks.jsonl"
-    for l in spark-vended comet-vended comet-vended-bridge gluten-vended gluten-vended-ansioff gluten-static gluten-static-ansioff; do
+    for l in spark-vended comet-vended comet-vended-bridge gluten-vended gluten-vended-ansioff gluten-vended-sparkwrite gluten-static gluten-static-ansioff; do
       one "$l" "$OUT/checks.jsonl" --queries 1,3,6 --runs 1 --write
     done ;;
   grants)
     # Per-user grants with each engine on, as on the platform: peter may read tpch and write
     # peter_ws, anna may do neither, and nobody may read the files around the catalog.
     rm -f "$OUT/grants.jsonl"
-    for l in spark-vended comet-vended-bridge gluten-vended-ansioff gluten-static-ansioff; do
+    for l in spark-vended comet-vended-bridge gluten-vended-sparkwrite gluten-static-ansioff; do
       for id in peter anna; do
         mem=(--driver-memory "$HEAP_NATIVE"); case $l in gluten-*) mem+=(--driver-class-path "$GLUTEN_JAR") ;; esac
         echo "=== grants $l as $id"
