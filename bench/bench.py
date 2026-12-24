@@ -131,11 +131,12 @@ def catalog_conf(creds, bridge, identity="pipeline"):
     return conf
 
 
-def session(args, name):
-    from pyspark.sql import SparkSession
+def remote(args):
+    """The Spark Connect server to use, or None for a Spark driver in this process. Sail is always one."""
+    return os.environ.get("CONNECT_REMOTE") or ("sc://localhost:50051" if args.engine == "sail" else None)
 
-    if args.engine == "sail":  # a Spark Connect server; its catalog is set in SAIL_CATALOG__LIST
-        return SparkSession.builder.remote(os.environ.get("SAIL_REMOTE", "sc://localhost:50051")).getOrCreate()
+
+def spark_conf(args):
     conf = {
         "spark.ui.enabled": "false",
         "spark.sql.shuffle.partitions": str(args.cores * 4),
@@ -148,6 +149,22 @@ def session(args, name):
         conf["spark.memory.offHeap.size"] = args.offheap
     if not args.native_write:  # Gluten 1.8: its native Iceberg writer can't use vended credentials
         conf["spark.gluten.sql.columnar.iceberg.enableNativeWrite"] = "false"
+    return conf
+
+
+def connect_conf(args):
+    """The same settings as a properties file, for a Spark Connect server (bench/run-connect.sh)."""
+    print(f"spark.master local[{args.cores}]")
+    for k, v in spark_conf(args).items():
+        print(f"{k} {v}")
+
+
+def session(args, name):
+    from pyspark.sql import SparkSession
+
+    if remote(args):  # the server holds the settings and the catalog login
+        return SparkSession.builder.remote(remote(args)).getOrCreate()
+    conf = spark_conf(args)
     b = SparkSession.builder.master(os.environ.get("BENCH_MASTER") or f"local[{args.cores}]").appName(name)
     for k, v in conf.items():
         b = b.config(k, v)
@@ -170,7 +187,7 @@ def load(args):
 
 
 SKIP_OPS = {"AdaptiveSparkPlan", "ResultQueryStage", "ShuffleQueryStage", "BroadcastQueryStage", "AQEShuffleRead",
-            "InputAdapter", "WholeStageCodegen", "ReusedExchange", "Subquery", "SubqueryBroadcast", "ReusedSubquery",
+            "InputAdapter", "WholeStageCodegen", "WholeStageCodegenTransformer", "ReusedExchange", "Subquery", "SubqueryBroadcast", "ReusedSubquery",
             "TableCacheQueryStage", "InputIteratorTransformer"}
 
 
@@ -192,6 +209,17 @@ def native_share(plan, engine):
     scans = [o for o in ops if "Scan" in o]
     native_scans = [o for o in scans if o in native]
     return len(native), len(ops), len(native_scans), len(scans)
+
+
+def executed_plan(df, args):
+    """The plan that ran, one operator per line. A Connect client has no JVM plan to read, but the server
+    sends each operator's name back with its metrics (without the ones inside subqueries)."""
+    if args.engine == "sail":
+        return ""
+    if remote(args):
+        info = df.executionInfo
+        return "\n".join(m.name for m in info.metrics._metrics) if info and info.metrics else ""
+    return df._jdf.queryExecution().executedPlan().toString()
 
 
 def digest(rows):
@@ -288,8 +316,7 @@ def run(args):
                 spent = usage.stop()
                 if i >= args.warmup:
                     used.append(spent)
-                if args.engine != "sail":  # Spark Connect has no JVM plan to read
-                    plan = df._jdf.queryExecution().executedPlan().toString()
+                plan = executed_plan(df, args)
             except Exception as e:  # record it and go on
                 err = first_line(e)
                 break
@@ -378,8 +405,7 @@ def grants(args):
                                "WHERE l_shipdate >= date '1994-01-01'")
                 df.collect()
                 if args.engine != "sail":
-                    out["native_scans"], out["scans"] = native_share(df._jdf.queryExecution().executedPlan().toString(),
-                                                                     args.engine)[2:]
+                    out["native_scans"], out["scans"] = native_share(executed_plan(df, args), args.engine)[2:]
             else:
                 ns = action.split()[1]
                 target = f"{CAT}.{ns}.grants_{tag}_{ns}"
@@ -392,7 +418,8 @@ def grants(args):
         except Exception as e:
             out["error"] = first_line(e)
             out["outcome"] = outcome(e)
-        out["pass"] = out["outcome"] != "ok" if expected == "fails" else out["outcome"] == expected
+        # "fails": refused by the catalog or by the store; an unrelated error (a dead server) is no pass
+        out["pass"] = out["outcome"] in ("denied", "storage denied") if expected == "fails" else out["outcome"] == expected
         print("GRANT " + json.dumps(out), flush=True)
     spark.stop()
 
@@ -405,13 +432,13 @@ def main():
     g.add_argument("--duckdb-memory", default="6GB")
     t = sub.add_parser("token")
     t.add_argument("--identity", default="pipeline")
-    for name in ("load", "run", "grants"):
+    for name in ("load", "run", "grants", "connect-conf"):
         r = sub.add_parser(name)
         r.add_argument("--cores", type=int, default=int(os.environ.get("BENCH_CORES", "8")))
         r.add_argument("--creds", choices=["vended", "static"], default="vended")
         r.add_argument("--identity", choices=["pipeline", "peter", "anna"], default="pipeline")
         r.add_argument("--label", default="")
-        if name in ("run", "grants"):
+        if name != "load":
             r.add_argument("--engine", choices=list(ENGINE_CONF), required=True)
             r.add_argument("--bridge", action="store_true", help="Comet: use lab.comet.VendedCredentialProvider")
             r.add_argument("--no-ansi", dest="ansi", action="store_false", help="spark.sql.ansi.enabled=false")
@@ -427,7 +454,7 @@ def main():
     if args.cmd == "token":
         print(user_token(args.identity))
         return
-    {"gen": gen, "load": load, "run": run, "grants": grants}[args.cmd](args)
+    {"gen": gen, "load": load, "run": run, "grants": grants, "connect-conf": connect_conf}[args.cmd](args)
 
 
 if __name__ == "__main__":

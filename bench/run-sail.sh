@@ -8,10 +8,11 @@
 # branch, not released), so it reads and writes with one static key from the environment.
 # Set SAIL_VENDED=true to test a Sail build that has vended credentials.
 #   RUNS (5)  WARMUP (1)  STEPS ("checks grants perf")  RUN_TIMEOUT (14400 s)  SAIL_VENDED (false)
+#   OUT (/results/raw)
 set -uo pipefail
 RUNS="${RUNS:-5}"; WARMUP="${WARMUP:-1}"; STEPS="${STEPS:-checks grants perf}"; RUN_TIMEOUT="${RUN_TIMEOUT:-14400}"
 SAIL_VENDED="${SAIL_VENDED:-false}"
-OUT=/results/raw; mkdir -p "$OUT" /data/logs
+OUT="${OUT:-/results/raw}"; mkdir -p "$OUT" /data/logs
 B=/bench/bench.py
 CAT='type="iceberg-rest", name="bench", uri="http://lakekeeper:8181/catalog", warehouse="bench"'
 if [ "$SAIL_VENDED" = true ]; then
