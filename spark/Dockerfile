@@ -34,4 +34,6 @@ RUN pip install --no-cache-dir duckdb==1.4.1 2>/dev/null || pip install --no-cac
 COPY --from=build /build/lib/ /opt/spark/jars/
 COPY --from=build /opt/gluten/ /opt/gluten/
 RUN chmod 644 /opt/spark/jars/*.jar /opt/gluten/*.jar
+# What the Spark Connect Python client needs (bench/run-connect.sh)
+RUN pip install --no-cache-dir 'pandas>=2.2,<3' 'pyarrow>=15' 'grpcio>=1.76' 'grpcio-status>=1.76' 'googleapis-common-protos>=1.71' 'zstandard>=0.25'
 USER 185

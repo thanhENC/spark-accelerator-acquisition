@@ -71,26 +71,45 @@ def scan_share(rows):
 
 def grants_ok(rows):
     got = [r for r in rows if "action" in r]
-    return "-" if not got else "yes" if len(got) == 6 and all(r["pass"] for r in got) else "no"
+    if not got:
+        return "crashed" if rows else "-"
+    return "yes" if len(got) == 6 and all(r["pass"] for r in got) and not any(r.get("crashed") for r in rows) else "no"
 
 
-def k8s_section(raw):
-    """The extra run on Kubernetes (k8s/run.sh): the same queries with a driver pod and executor pods."""
+K8S = ("The same tables and queries on a k3d cluster ({kubernetes}, {nodes} nodes) on the same "
+       "machine: a driver pod and {executors} executor pods with {executor_cores} cores each, one per node, "
+       "so shuffles go over the pod network. All nodes share one machine, so this shows that an engine works "
+       "with separate executors, not how it scales out.")
+CONNECT = ("Every engine behind the same interface: a Spark Connect server in the engine container and the same "
+           "Python client, as in a notebook. Plain Spark, Comet and Gluten run inside Spark's own Connect server; Sail is "
+           "its own server. Each identity gets its own server, logged in as that user. The client counts the operators "
+           "from the metrics the server returns, which leave out the ones inside subqueries. Compare the rows with each other, not with the main "
+           "table: here a query is sent to the server and planned inside the timed part. Gluten runs with ANSI mode off, "
+           "so `spark-vended-ansioff` is its closest baseline.")
+
+
+def extra_section(raw, title, intro):
+    """An extra run of the same queries in another setup: raw/k8s (k8s/run.sh), raw/connect (bench/run-connect.sh)."""
     perf = {p.stem.removeprefix("perf-"): load(p) for p in sorted(raw.glob("perf-*.jsonl"))}
     ref = perf.get(REF)
     if not ref:
         return []
+    crashed = [l for l, r in perf.items() if not r["q"]]  # nothing to compare, but don't hide it
+    perf = {l: r for l, r in perf.items() if r["q"]}
+    if not ref["q"]:
+        return [title, "", f"No result: `{REF}`, the reference, crashed.", ""]
     common = [q for q in ref["q"] if all(r["q"].get(q) and not r["q"][q]["error"] for r in perf.values())]
     first = next(iter(ref["q"].values()))
     info = json.loads((raw / "cluster.json").read_text()) if (raw / "cluster.json").exists() else {}
-    out = ["## On Kubernetes", "",
-           f"The same tables and queries on a k3d cluster ({info.get('kubernetes', '?')}, {info.get('nodes', '?')} nodes) on the same "
-           f"machine: a driver pod and {info.get('executors', '?')} executor pods with {info.get('executor_cores', '?')} cores each, one per node, "
-           "so shuffles go over the pod network. All nodes share one machine, so this shows that an engine works "
-           f"with separate executors, not how it scales out. Median of {len(first['times'])} timed runs after "
+    # CPU time is known where one container holds the whole engine, so not on Kubernetes
+    cpu = {l: sum(run["q"][q]["usage"]["cpu_s"] for q in common) for l, run in perf.items()} \
+        if common and all(run["q"][q].get("usage") for run in perf.values() for q in common) else {}
+    out = [title, "",
+           intro.format(**{**dict.fromkeys(("kubernetes", "nodes", "executors", "executor_cores"), "?"), **info})
+           + f" Median of {len(first['times'])} timed runs after "
            f"{len(first.get('warmup', []))} warm-up.", "",
-           "| Run | OK | Total s | Speed-up, total | Speed-up, median query | Native operators | Native scans | Results ≠ Spark | Write lineitem | Grants as expected |",
-           "|" + "---|" * 10]
+           "| Run | OK | Total s | Speed-up, total | Speed-up, median query | Native operators | Native scans | Results ≠ Spark | Write lineitem | Grants as expected |" + (" CPU time vs Spark |" if cpu else ""),
+           "|" + "---|" * (11 if cpu else 10)]
     grants = by_label(raw / "grants.jsonl")
     reft = sum(ref["q"][q]["seconds"] for q in common)
     for l, run in perf.items():
@@ -98,11 +117,13 @@ def k8s_section(raw):
         med = statistics.median(ref["q"][q]["seconds"] / run["q"][q]["seconds"] for q in common) if common else 0
         diff = sum(run["q"][q]["digest"] != ref["q"][q]["digest"] for q in common)
         w = run["write"] or {}
-        wt = "failed" if not w or w.get("error") else f"{w['seconds']}s" + (" native" if w.get("plan_native") else "")
+        wt = "failed" if not w or w.get("error") else f"{w['seconds']}s" + (" native" if w.get("plan_native") or l.startswith("sail") else "")
         n, d = scan_share(run["q"].values())
         ok = sum(1 for r in run["q"].values() if not r["error"])
-        out.append(f"| {l} | {ok}/{len(run['q'])} | {tot:.1f} | {reft / tot if tot else 0:.2f}x | {med:.2f}x | {share(run):.0%} | "
-                   f"{n}/{d} | {diff} | {wt} | {grants_ok(grants.get(l, []))} |")
+        sail = l.startswith("sail")  # a whole native engine: there is no Spark plan to count
+        out.append(f"| {l} | {ok}/{len(run['q'])} | {tot:.1f} | {reft / tot if tot else 0:.2f}x | {med:.2f}x | {1 if sail else share(run):.0%} | "
+                   f"{'all' if sail else f'{n}/{d}'} | {diff} | {wt} | {grants_ok(grants.get(l, []))} |" + (f" {cpu[l] / cpu[REF]:.0%} |" if cpu else ""))
+    out += [f"| {l} | crashed |" + " - |" * (9 if cpu else 8) for l in crashed]
     return out + [""]
 
 
@@ -271,7 +292,8 @@ def main():
               "files, so re-creating a dropped table's name fails while the catalog still keeps its files. The lab "
               "uses a new name each run.",
               "- One machine, `local[N]` with the engine container's CPUs (Sail: as many task slots), same data for all.", ""]
-    lines += k8s_section(raw / "k8s")
+    lines += extra_section(raw / "connect", "## Through Spark Connect", CONNECT)
+    lines += extra_section(raw / "k8s", "## On Kubernetes", K8S)
 
     # S1: does the engine read natively with nothing but the catalog's vended credentials?
     def s1(plain, extended):

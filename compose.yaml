@@ -160,7 +160,7 @@ services:
 
   spark:
     build: ./spark
-    image: ${SPARK_IMAGE:-docker.io/thanhenc/saa-spark:4.1.2-comet1.3.0-gluten1.8.0}
+    image: ${SPARK_IMAGE:-docker.io/thanhenc/saa-spark:4.1.2-comet1.3.0-gluten1.8.0-connect}
     profiles: ["bench"]
     user: root
     depends_on:

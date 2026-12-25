@@ -98,6 +98,20 @@ docker compose --profile bench down --volumes
 
 The settings are environment variables here: `SF`, `RUNS`, `WARMUP`, `RESULTS_DIR`.
 
+### Through Spark Connect
+
+Notebooks often reach Spark through a Spark Connect server. To run the grant tests and the timed
+queries that way too, for every engine:
+
+```bash
+CONNECT=true scripts/benchmark.sh
+```
+
+Plain Spark, Comet and Gluten then run inside Spark's own Connect server, and Sail in its own. The
+client is the same Python script for all of them, and each user gets their own server. It adds a
+"Through Spark Connect" section to the report, and about 2 hours at SF 10. The settings are the
+ones above.
+
 ### On Kubernetes
 
 After a run, and while the lab is still up, the same tables and queries can run on a small
@@ -153,8 +167,8 @@ Files:
 - `sail/`: Sail and a PySpark Connect client. As on a platform that runs one Spark Connect
   server per user, each identity gets its own Sail server with its own catalog login.
 - `lakekeeper/init.py`: bootstrap, warehouse, namespaces and grants (safe to rerun).
-- `bench/bench.py`: data, loading, one run, the grant tests. `bench/run.sh` and
-  `bench/run-sail.sh`: the sequences. `bench/report.py`: tables and suggested scores.
+- `bench/bench.py`: data, loading, one run, the grant tests. `bench/run.sh`, `bench/run-sail.sh`
+  and `bench/run-connect.sh`: the sequences. `bench/report.py`: tables and suggested scores.
 - `k8s/`: the Kubernetes run.
 
 ## What a run does
@@ -188,13 +202,14 @@ filled scorecard in [SCORECARD.md](results/SCORECARD.md), every single timing in
 | A user with no grants (anna) | denied | denied | table denied, but **reads its files directly** | **reads the table and its files** |
 | Speed-up vs plain Spark, total of 22 queries | 1.83x | 1.09x | 2.11x | 6.89x |
 | Speed-up, median query | 1.68x | 0.99x | 1.77x | 7.16x |
+| Speed-up through Spark Connect, total | 1.78x | 1.07x | 2.03x | 6.81x |
 | Speed-up on Kubernetes, total | 1.62x | 1.06x | 1.87x | not run |
 | Native Iceberg write, vs Spark's | 2.58x | fails; on Spark 1.00x | 1.55x | 5.43x |
 | CPU time for the 22 queries, vs plain Spark | 55% | 93% | 44% | 12% |
 | Peak memory (plain Spark: 9.3 GB) | 5.9 GB | 5.8 GB | 6.1 GB | 3.5 GB |
 | ANSI mode (Spark 4's default) | on | must be off | must be off | - |
 | Results the same as plain Spark | 22/22 | 22/22 | 22/22 | 22/22 |
-| Scorecard | 85%, all gates passed | 38%, fails G3 | 49%, fails G3 | 47%, fails G3 and G5 |
+| Scorecard | 85%, all gates passed | 39%, fails G3 | 51%, fails G3 | 47%, fails G3 and G5 |
 
 Comet is the only one that keeps per-user access on the notebook path while reading and writing
 natively, so it is the choice for this platform. It isn't faster everywhere: Q21 took 37.2 s,
@@ -218,6 +233,11 @@ applies.
 Peak memory depends on the settings (plain Spark has an 8 GB heap; Comet and Gluten 3 GB of heap
 plus 6 GB off-heap), so read it as the container size each setup needs.
 
+Through Spark Connect the picture is the same: 22/22 results equal, the same permissions, and
+speed-ups close to the main run. In the main table Spark, Comet and Gluten run as a script inside
+Spark while Sail is always a server, so this is the fairer comparison between them: Sail's lead
+isn't an effect of the interface.
+
 On Kubernetes, with separate executors, every engine that ran gave the same results and the same
 permissions as in Docker. The speed-ups are smaller there. Both nodes share one machine, so this
 shows that an engine works on a cluster, not how it scales.
@@ -228,13 +248,14 @@ shows that an engine works on a cluster, not how it scales.
 |---|---|---|---|---|---|
 | 1: Comet 1.2.0, Gluten 1.7.0, Sail 0.8.0 | best of 2 | 1.93x, 80% | failed | 40% | 42% |
 | 2: Comet 1.3.0, Gluten 1.8.0, Sail 0.8.0 | best of 2 | 1.81x, 85% | 1.09x, 38% | 2.06x, 49% | 7.42x, 47% |
-| 3: same versions as 2 (this one) | median of 5 after a warm-up | 1.83x, 85% | 1.09x, 38% | 2.11x, 49% | 6.89x, 47% |
+| 3: same versions as 2 (this one) | median of 5 after a warm-up | 1.83x, 85% | 1.09x, 39% | 2.11x, 51% | 6.89x, 47% |
 
 In run 2, plain Spark's second run was faster than its first on every query, so it was still
 warming up. Run 3 fixes that. The picture stayed the same; Sail's lead got a little smaller.
 Gluten with vended credentials lost a point for speed (its median query fell from 1.01x to
-0.99x) and gained one for writes (0.97x to 1.00x). Both are noise around a limit, and its total is
-still 38%.
+0.99x) and gained one for writes (0.97x to 1.00x). Both are noise around a limit. The two Gluten
+scores went up only because the Spark Connect run filled in a blank: "Works in your notebook path"
+was not tested before, and blank counts as 0.
 
 Don't read run 1 to run 2 as progress between versions: "Cost per job" wasn't measured in run 1,
 and that alone adds 5 points to Comet, static-key Gluten and Sail. Run 1's 40% for Gluten was

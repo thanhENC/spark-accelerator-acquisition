@@ -55,7 +55,7 @@ variable "build_images" {
 variable "spark_image" {
   description = "Spark 4.1.2 with Iceberg, Comet, Gluten and the lab's credential bridge."
   type        = string
-  default     = "docker.io/thanhenc/saa-spark:4.1.2-comet1.3.0-gluten1.8.0"
+  default     = "docker.io/thanhenc/saa-spark:4.1.2-comet1.3.0-gluten1.8.0-connect"
 }
 
 variable "sail_image" {
